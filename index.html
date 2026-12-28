@@ -35,10 +35,17 @@ svg{width:100%;display:block}
 .ref{display:flex;align-items:center;justify-content:center;gap:10px;color:var(--sub);font-size:14px}
 .ref button{width:46px}
 .ref output{color:var(--txt);min-width:92px;text-align:center}
-#erro{color:var(--fora);text-align:center}
+input{font:inherit;font-size:16px;width:92px;min-height:46px;text-align:center;color:var(--txt);background:var(--bg);border:1px solid var(--sub);border-radius:10px}
+#erro,#hzErro{color:var(--fora);text-align:center}
 [hidden]{display:none!important}
 @media(prefers-reduced-motion:reduce){#ponteiro{transition:none}}
 #instalar{display:flex;flex-direction:column;gap:8px;text-align:center;color:var(--sub);font-size:14px}
+.notas{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.notas button{padding:4px 0;min-height:56px;font-size:19px;font-weight:600;line-height:1.2}
+.notas small{display:block;font-size:13px;font-weight:400;color:var(--sub)}
+.notas [aria-pressed=true]{background:var(--ok);border-color:var(--ok);color:#0c2115}
+.notas [aria-pressed=true] small{color:inherit}
+#escolha{display:flex;flex-direction:column;gap:12px}
 .aviso{margin:0 auto;max-width:42ch;text-align:center;color:var(--sub);font-size:14px;text-wrap:balance}
 </style>
 </head>
@@ -55,7 +62,21 @@ svg{width:100%;display:block}
   </section>
   <button id="ligar">Ligar microfone</button>
   <div id="erro" role="alert" hidden></div>
-  <button id="ouvir" disabled>Ouvir a nota</button>
+  <button id="ouvir" aria-expanded="false" aria-controls="escolha">Ouvir a nota</button>
+  <div id="escolha" hidden>
+    <div class="notas" id="notas"></div>
+    <div class="ref">Oitava
+      <button id="oitMenos" aria-label="Oitava mais grave">−</button>
+      <output id="oitava"></output>
+      <button id="oitMais" aria-label="Oitava mais aguda">+</button>
+    </div>
+    <div class="ref"><label for="hz">Frequência</label>
+      <button id="hzMenos" aria-label="Baixar meio hertz">−</button>
+      <input id="hz" inputmode="decimal" autocomplete="off" enterkeyhint="go" placeholder="Hz" aria-describedby="hzErro">
+      <button id="hzMais" aria-label="Subir meio hertz">+</button>
+    </div>
+    <div id="hzErro" role="alert" hidden>Digite um valor entre 25 e 4500 Hz.</div>
+  </div>
   <div class="ref">Lá de referência
     <button id="menos" aria-label="Diminuir referência">−</button>
     <output id="a4"></output>
@@ -137,7 +158,6 @@ function mostrar(f){
   $('painel').className='painel '+(ok?'ok':'fora');
   $('dica').textContent=ok?'Afinado':cents<0?'Aperte a corda':'Afrouxe a corda';
   $('medida').textContent=num(f,2)+' Hz  ·  alvo '+num(freqDe(m,cfg.a4),2)+' Hz  ·  '+(abs<.05?'':cents>0?'+':'−')+num(abs,1)+' cents';
-  $('ouvir').disabled=false;
 }
 function ciclo(t){
   if(!fluxo)return;
@@ -185,10 +205,11 @@ document.addEventListener('visibilitychange',()=>{
   else if(ligar.voltar){ligar.voltar=false;ligar()}
 });
 // Nota de referência contínua: ataque brilhante de corda e depois som firme, sem vibrato, para afinar de ouvido
-function tocar(){
-  if(som)return parar();
-  if(notaAtual===null)return;
-  const c=audio(),f=freqDe(notaAtual,cfg.a4),t=c.currentTime,o=c.createOscillator(),lp=c.createBiquadFilter(),g=c.createGain();
+const FALADAS=['Dó','Dó#','Ré','Ré#','Mi','Fá','Fá#','Sol','Sol#','Lá','Lá#','Si'];
+let oitava=3,notaSom=null,freqSom=0;
+function tocar(m,livre){
+  calar();notaSom=m;freqSom=livre||freqDe(m,cfg.a4);
+  const c=audio(),f=freqSom,t=c.currentTime,o=c.createOscillator(),lp=c.createBiquadFilter(),g=c.createGain();
   // harmônicos para a nota grave aparecer também em caixa de som pequena
   o.setPeriodicWave(c.createPeriodicWave(new Float32Array(11),new Float32Array([0,1,.7,.5,.3,.22,.15,.1,.07,.05,.03])));
   o.frequency.value=f;lp.type='lowpass';lp.Q.value=.5;
@@ -196,24 +217,68 @@ function tocar(){
   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.7,t+.01);g.gain.setTargetAtTime(.45,t+.01,.3);
   o.connect(lp).connect(g).connect(c.destination);o.start(t);
   som={o,g};hist=[];
-  const n=nomeDe(notaAtual);
+  const n=nomeDe(m);
   $('nota').innerHTML=n.nome+'<small>'+n.oitava+'</small>';
-  $('ponteiro').style.transform='rotate(0deg)';$('painel').className='painel';
-  $('dica').textContent='Tocando a nota';$('medida').textContent=num(f,2)+' Hz';
-  $('ouvir').textContent='Parar a nota';
+  $('painel').className='painel';$('dica').textContent='Tocando a nota';
+  mostrarSom();escolha();
+}
+function mostrarSom(){
+  const d=(midiReal(freqSom,cfg.a4)-notaSom)*100;
+  $('ponteiro').style.transform='rotate('+Math.max(-50,Math.min(50,d))+'deg)';
+  $('medida').textContent=num(freqSom,2)+' Hz'+(Math.abs(d)<.05?'':'  ·  '+(d>0?'+':'−')+num(Math.abs(d),1)+' cents');
+  $('hz').value=num(freqSom,2);$('hzErro').hidden=true;
+}
+// Toca qualquer frequência; a nota escolhida continua valendo enquanto o ajuste for menor que meio semitom
+function tocarHz(f){
+  const ok=f>=25&&f<=4500;$('hzErro').hidden=ok;if(!ok)return;
+  const m=Math.round(midiReal(f,cfg.a4)),o=nomeDe(m).oitava;
+  if(o>=1&&o<=6)oitava=o;
+  tocar(m,f);
+}
+function lerHz(){return parseFloat($('hz').value.trim().replace(',','.'))}
+function calar(){
+  if(!som)return;
+  const{o,g}=som,t=ctx.currentTime;som=notaSom=null;
+  g.gain.cancelScheduledValues(t);g.gain.setTargetAtTime(0,t,.04);o.stop(t+.4);
 }
 function parar(){
   if(!som)return;
-  const{o,g}=som,t=ctx.currentTime;som=null;
-  g.gain.cancelScheduledValues(t);g.gain.setTargetAtTime(0,t,.04);o.stop(t+.4);
-  mudoAte=performance.now()+700;visto=0;hist=[]; // espera o som sumir antes de voltar a medir
-  $('ouvir').textContent='Ouvir a nota';$('painel').className='painel parado';$('medida').textContent='';
+  calar();mudoAte=performance.now()+700;visto=0;hist=[]; // espera o som sumir antes de voltar a medir
+  $('painel').className='painel parado';$('medida').textContent='';
   $('dica').textContent=fluxo?'Toque uma corda':'Ligue o microfone';
+  escolha();
 }
-$('ouvir').onclick=tocar;
+function escolha(){
+  const aberta=!$('escolha').hidden;
+  $('ouvir').textContent=som?'Parar a nota':aberta?'Fechar as notas':'Ouvir a nota';
+  $('ouvir').setAttribute('aria-expanded',aberta);
+  $('oitava').textContent=oitava;$('oitMenos').disabled=oitava<=1;$('oitMais').disabled=oitava>=6;
+  [...$('notas').children].forEach((b,i)=>b.setAttribute('aria-pressed',notaSom===12*(oitava+1)+i));
+}
+$('notas').append(...NOMES.map((n,i)=>{
+  const b=document.createElement('button'),p=document.createElement('small');p.textContent=FALADAS[i];b.append(n,p);
+  b.onclick=()=>{const m=12*(oitava+1)+i;notaSom===m?parar():tocar(m)};return b}));
+function mudaOitava(d){
+  const o=Math.max(1,Math.min(6,oitava+d));if(o===oitava)return;oitava=o;
+  if(som)tocar(notaSom+12*d);else escolha();
+}
+$('oitMenos').onclick=()=>mudaOitava(-1);$('oitMais').onclick=()=>mudaOitava(1);
+$('hz').onchange=()=>tocarHz(lerHz());
+$('hz').onkeydown=e=>{if(e.key==='Enter')$('hz').blur()};
+$('hz').onfocus=()=>$('hz').select();
+$('hzMenos').onclick=()=>tocarHz((lerHz()||cfg.a4)-.5);$('hzMais').onclick=()=>tocarHz((lerHz()||cfg.a4)+.5);
+$('ouvir').onclick=()=>{
+  if(som)return parar();
+  $('escolha').hidden=!$('escolha').hidden;
+  if(!$('escolha').hidden&&notaAtual!==null)oitava=Math.max(1,Math.min(6,nomeDe(notaAtual).oitava)); // abre na oitava da última corda ouvida
+  escolha();
+};
+escolha();
 $('ligar').onclick=ligar;
-function ref(d){cfg.a4=Math.max(415,Math.min(466,cfg.a4+d));$('a4').textContent=cfg.a4+' Hz';salvar();
-  if(som){const f=freqDe(notaAtual,cfg.a4);som.o.frequency.setTargetAtTime(f,ctx.currentTime,.02);$('medida').textContent=num(f,2)+' Hz'}}
+function ref(d){
+  const antes=cfg.a4;cfg.a4=Math.max(415,Math.min(466,antes+d));$('a4').textContent=cfg.a4+' Hz';salvar();
+  if(som){freqSom*=cfg.a4/antes;som.o.frequency.setTargetAtTime(freqSom,ctx.currentTime,.02);mostrarSom()}
+}
 $('menos').onclick=()=>ref(-1);$('mais').onclick=()=>ref(1);
 let g='';
 for(let c=-50;c<=50;c+=5){
