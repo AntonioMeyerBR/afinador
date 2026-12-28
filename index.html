@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14181b">
+<meta name="apple-mobile-web-app-title" content="Afinador">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png">
+<link rel="apple-touch-icon" href="icone-180.png">
+<title>Afinador</title>
+<meta name="claude:search" content="Afinador cromático pelo microfone, em português, para violão, guitarra e outros instrumentos. Mostra a nota, a frequência em Hz e o desvio em cents num ponteiro sobre fundo escuro. Tem nota de referência para ouvir e ajuste do Lá. Também chamado de tuner.">
+<style>
+:root{--bg:#14181b;--sup:#1e2428;--linha:#353e44;--txt:#f1eee6;--sub:#a3adb2;--ok:#55d68b;--fora:#f2a541}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:var(--txt);font:16px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;justify-content:center}
+main{width:100%;max-width:520px;padding:20px 16px 28px;display:flex;flex-direction:column;justify-content:center;gap:18px}
+button{font:inherit;color:var(--txt);background:var(--sup);border:1px solid var(--linha);border-radius:10px;min-height:46px;padding:0 12px}
+button{cursor:pointer}
+button:hover{border-color:var(--sub)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--txt);outline-offset:2px}
+.painel{text-align:center}
+svg{width:100%;display:block}
+.nota{font-size:92px;font-weight:700;line-height:1;margin-top:-34px;font-variant-numeric:tabular-nums}
+.nota small{font-size:34px;font-weight:500;color:var(--sub)}
+.dica{font-size:22px;font-weight:600;min-height:32px;margin-top:8px}
+.medida{color:var(--sub);min-height:23px;font-variant-numeric:tabular-nums}
+.ok .nota,.ok .dica{color:var(--ok)}
+.fora .dica{color:var(--fora)}
+#ponteiro{transform-origin:200px 200px;transition:transform .09s linear;stroke:var(--sub)}
+.ok #ponteiro{stroke:var(--ok)} .fora #ponteiro{stroke:var(--fora)}
+.parado .nota,.parado #ponteiro{opacity:.4}
+#ligar{background:var(--ok);border-color:var(--ok);color:#0c2115;font-weight:700;min-height:54px}
+.ref{display:flex;align-items:center;justify-content:center;gap:10px;color:var(--sub);font-size:14px}
+.ref button{width:46px}
+.ref output{color:var(--txt);min-width:92px;text-align:center}
+#erro{color:var(--fora);text-align:center}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){#ponteiro{transition:none}}
+#instalar{display:flex;flex-direction:column;gap:8px;text-align:center;color:var(--sub);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <section class="painel parado" id="painel">
+    <svg viewBox="0 0 400 215" aria-hidden="true">
+      <g id="escala"></g>
+      <line id="ponteiro" x1="200" y1="150" x2="200" y2="42" stroke-width="5" stroke-linecap="round"/>
+    </svg>
+    <div class="nota" id="nota">–</div>
+    <div class="dica" id="dica" aria-live="polite">Ligue o microfone</div>
+    <div class="medida" id="medida"></div>
+  </section>
+  <button id="ligar">Ligar microfone</button>
+  <div id="erro" role="alert" hidden></div>
+  <button id="ouvir" disabled>Ouvir a nota</button>
+  <div class="ref">Lá de referência
+    <button id="menos" aria-label="Diminuir referência">−</button>
+    <output id="a4"></output>
+    <button id="mais" aria-label="Aumentar referência">+</button>
+  </div>
+  <div id="instalar" hidden>
+    <button id="btInstalar" hidden>Instalar o app</button>
+    <div id="comoInstalar"></div>
+  </div>
+</main>
+<script>
+/* NUCLEO: funções puras, testadas em teste.js */
+const NOMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function midiDe(n){const m=/^([A-G]#?)(\d)$/.exec(n);return NOMES.indexOf(m[1])+12*(+m[2]+1)}
+function nomeDe(m){return{nome:NOMES[((m%12)+12)%12],oitava:Math.floor(m/12)-1}}
+function freqDe(m,a4){return a4*Math.pow(2,(m-69)/12)}
+function midiReal(f,a4){return 69+12*Math.log2(f/a4)}
+// YIN: devolve a frequência fundamental em Hz, ou null se não há nota clara
+function detectar(buf,taxa){
+  const W=buf.length>>1;let e=0;
+  for(let i=0;i<buf.length;i++)e+=buf[i]*buf[i];
+  if(Math.sqrt(e/buf.length)<0.0006)return null;
+  const d=new Float32Array(W);d[0]=1;let soma=0;
+  for(let t=1;t<W;t++){
+    let s=0;
+    for(let i=0;i<W;i++){const x=buf[i]-buf[i+t];s+=x*x}
+    soma+=s;d[t]=soma?s*t/soma:1;
+  }
+  let t=Math.max(2,Math.floor(taxa/4600));
+  while(t<W-1&&d[t]>=0.15)t++;
+  if(t>=W-1)return null;
+  while(t+1<W-1&&d[t+1]<d[t])t++;
+  const a=d[t-1],b=d[t],c=d[t+1],q=a+c-2*b;
+  return taxa/(t+(q?(a-c)/(2*q):0));
+}
+// Amplitude e fase de uma frequência num trecho com janela de Hann
+function fase(buf,ini,N,f,taxa){
+  let re=0,im=0;const w=2*Math.PI*f/taxa,j=2*Math.PI/N;
+  for(let i=0;i<N;i++){const x=buf[ini+i]*(1-Math.cos(j*i));re+=x*Math.cos(w*i);im-=x*Math.sin(w*i)}
+  return{amp:Math.hypot(re,im),ang:Math.atan2(im,re)};
+}
+// Medição fina: a corda gira a fase entre dois trechos separados; o quanto ela gira dá a frequência
+function refinar(buf,taxa,f0){
+  const N=8192,fim=buf.length-N,yin=f0;
+  const passo=(f,N,D)=>{
+    const i=buf.length-N,g=fase(buf,i,N,f,taxa).ang-fase(buf,i-D,N,f,taxa).ang-2*Math.PI*f*D/taxa;
+    return f+(g/(2*Math.PI)-Math.round(g/(2*Math.PI)))*taxa/D;
+  };
+  if(f0>1000)f0=passo(f0,1024,128); // no agudo o YIN erra vários Hz: aproxima com janela curta antes
+  let hs=[1,2,3,4].filter(h=>f0*h<taxa*.45).map(h=>({h,amp:fase(buf,fim,N,f0*h,taxa).amp}));
+  const max=Math.max(...hs.map(x=>x.amp)),h=hs.find(x=>x.amp>=max*.1).h; // microfone de celular capta mal o grave: usa o harmônico
+  let f=f0*h;
+  for(const D of [512,2048,4096])f=passo(f,N,D);
+  f/=h;
+  return Math.abs(1200*Math.log2(f/yin))<60?f:yin;
+}
+// buf com 12288 amostras: o YIN acha a nota no trecho mais recente, a fase dá a precisão
+function medir(buf,taxa){
+  const f=detectar(buf.subarray(buf.length-4096),taxa);
+  return f?refinar(buf,taxa,f):null;
+}
+function mediana(v){const o=[...v].sort((a,b)=>a-b);return o[o.length>>1]}
+/* FIM NUCLEO */
+
+const TOL=2; // cents considerados "afinado"
+const $=id=>document.getElementById(id);
+const cfg={a4:440};
+try{const v=JSON.parse(localStorage.getItem('afinador')||'{}').a4;if(v>=415&&v<=466)cfg.a4=v}catch{}
+let notaAtual=null,fluxo=null,quadro=0,ctx,analisador,buf,hist=[],ultimo=0,visto=0,mudoAte=0;
+
+const num=(x,c)=>x.toFixed(c).replace('.',',');
+function salvar(){try{localStorage.setItem('afinador',JSON.stringify(cfg))}catch{}}
+function mostrar(f){
+  const real=midiReal(f,cfg.a4),m=notaAtual=Math.round(real);
+  const cents=(real-m)*100,abs=Math.abs(cents),ok=abs<=TOL,n=nomeDe(m);
+  $('nota').innerHTML=n.nome+'<small>'+n.oitava+'</small>';
+  $('ponteiro').style.transform='rotate('+Math.max(-50,Math.min(50,cents))+'deg)';
+  $('painel').className='painel '+(ok?'ok':'fora');
+  $('dica').textContent=ok?'Afinado':cents<0?'Aperte a corda':'Afrouxe a corda';
+  $('medida').textContent=num(f,2)+' Hz  ·  alvo '+num(freqDe(m,cfg.a4),2)+' Hz  ·  '+(abs<.05?'':cents>0?'+':'−')+num(abs,1)+' cents';
+  $('ouvir').disabled=false;
+}
+function ciclo(t){
+  if(!fluxo)return;
+  quadro=requestAnimationFrame(ciclo);
+  if(t-ultimo<45)return;ultimo=t;
+  if(performance.now()<mudoAte)return;
+  analisador.getFloatTimeDomainData(buf);
+  const f=medir(buf.subarray(buf.length-12288),ctx.sampleRate);
+  if(f){
+    if(hist.length&&Math.abs(12*Math.log2(f/mediana(hist)))>0.8&&++ciclo.saltos<3)return;
+    if(ciclo.saltos>=3)hist=[];
+    ciclo.saltos=0;hist.push(f);if(hist.length>5)hist.shift();
+    visto=t;if(hist.length>=3)mostrar(mediana(hist));
+  }else if(t-visto>1200){
+    hist=[];$('painel').className='painel parado';$('dica').textContent=ctx.state==='running'?'Toque uma corda':'Toque na tela para começar';
+  }
+}
+ciclo.saltos=0;
+function audio(){ctx=ctx||new AudioContext();if(ctx.state==='suspended')ctx.resume();return ctx}
+async function ligar(){
+  if(fluxo||ligar.abrindo)return;ligar.abrindo=true;
+  $('erro').hidden=true;$('ligar').disabled=true;
+  try{
+    // os filtros de voz do navegador estragam o som do instrumento, por isso desligados
+    const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,voiceIsolation:false,channelCount:1}});
+    fluxo=s;audio();analisador=ctx.createAnalyser();analisador.fftSize=16384;buf=new Float32Array(16384);
+    // corta vibração de mesa e vento abaixo das notas
+    const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=24;
+    ctx.createMediaStreamSource(s).connect(hp).connect(analisador);telaAcesa();
+    s.getAudioTracks()[0].onended=()=>{$('erro').textContent='O microfone foi desconectado.';$('erro').hidden=false;desligar();$('ligar').hidden=$('ligar').disabled=false};
+    $('ligar').hidden=true;$('dica').textContent='Toque uma corda';
+    quadro=requestAnimationFrame(ciclo);
+  }catch(e){
+    $('erro').textContent=e.name==='NotFoundError'?'Nenhum microfone encontrado.':e.name==='NotAllowedError'?'Microfone bloqueado. Libere o microfone nas permissões e tente de novo.'+(self===top?'':' No celular, abra pelo navegador (Chrome ou Safari), não pelo aplicativo do Claude.'):'Não consegui abrir o microfone. Veja se outro programa está usando.';
+    $('erro').hidden=false;$('ligar').hidden=$('ligar').disabled=false;
+  }
+  ligar.abrindo=false;
+  if(fluxo&&document.hidden){desligar();ligar.voltar=true}
+}
+function desligar(){fluxo?.getTracks().forEach(x=>x.stop());fluxo=null;hist=[];cancelAnimationFrame(quadro)}
+async function telaAcesa(){try{await navigator.wakeLock?.request('screen')}catch{}}
+// fora da tela o microfone é solto; ao voltar, religa sozinho
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(fluxo){desligar();ligar.voltar=true}}
+  else if(ligar.voltar){ligar.voltar=false;ligar()}
+});
+function tocar(){
+  if(notaAtual===null)return;
+  const c=audio(),f=freqDe(notaAtual,cfg.a4),t=c.currentTime,g=c.createGain();
+  // harmônicos para a nota grave aparecer também em caixa de som pequena
+  const o=c.createOscillator();o.setPeriodicWave(c.createPeriodicWave(new Float32Array(7),new Float32Array([0,1,.6,.4,.25,.15,.1])));
+  o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.35,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+2.5);
+  o.connect(g).connect(c.destination);o.start(t);o.stop(t+2.5);
+  mudoAte=performance.now()+2700;hist=[]; // não medir a própria nota
+}
+$('ouvir').onclick=tocar;
+$('ligar').onclick=ligar;
+function ref(d){cfg.a4=Math.max(415,Math.min(466,cfg.a4+d));$('a4').textContent=cfg.a4+' Hz';salvar()}
+$('menos').onclick=()=>ref(-1);$('mais').onclick=()=>ref(1);
+let g='';
+for(let c=-50;c<=50;c+=5){
+  const r=c*Math.PI/180,gr=c%25===0,p=x=>(200+x*Math.sin(r)).toFixed(1)+','+(200-x*Math.cos(r)).toFixed(1);
+  const a=p(gr?164:170).split(','),b=p(182).split(',');
+  g+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c===0?'var(--ok)':'var(--linha)'}" stroke-width="${c===0?6:gr?4:2}" stroke-linecap="round"/>`;
+}
+$('escala').innerHTML=g;
+$('a4').textContent=cfg.a4+' Hz';
+navigator.permissions?.query({name:'microphone'}).then(p=>{if(p.state==='granted')ligar()}).catch(()=>{});
+// Instalação: Android/PC oferecem o botão; no iPhone é pelo menu do Safari
+if(location.protocol.startsWith('http')&&self===top){
+  navigator.serviceWorker?.register('sw.js').catch(()=>{});
+  const app=matchMedia('(display-mode: standalone)').matches||navigator.standalone;let pedido;
+  addEventListener('beforeinstallprompt',e=>{e.preventDefault();pedido=e;$('instalar').hidden=$('btInstalar').hidden=false});
+  addEventListener('appinstalled',()=>$('instalar').hidden=true);
+  $('btInstalar').onclick=async()=>{if(!pedido)return;const x=pedido;pedido=null;x.prompt();await x.userChoice;$('instalar').hidden=true};
+  if(!app&&/iPhone|iPad/.test(navigator.userAgent)){
+    $('comoInstalar').textContent='Para instalar: abra no Safari, toque em Compartilhar e depois em "Adicionar à Tela de Início".';$('instalar').hidden=false}
+}
+addEventListener('pointerdown',()=>{if(ctx?.state==='suspended')ctx.resume()});
+</script>
+</body>
+</html>
