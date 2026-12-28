@@ -125,7 +125,7 @@ const TOL=2; // cents considerados "afinado"
 const $=id=>document.getElementById(id);
 const cfg={a4:440};
 try{const v=JSON.parse(localStorage.getItem('afinador')||'{}').a4;if(v>=415&&v<=466)cfg.a4=v}catch{}
-let notaAtual=null,fluxo=null,quadro=0,ctx,analisador,buf,hist=[],ultimo=0,visto=0,mudoAte=0;
+let notaAtual=null,fluxo=null,quadro=0,ctx,analisador,buf,hist=[],ultimo=0,visto=0,mudoAte=0,som=null;
 
 const num=(x,c)=>x.toFixed(c).replace('.',',');
 function salvar(){try{localStorage.setItem('afinador',JSON.stringify(cfg))}catch{}}
@@ -143,7 +143,7 @@ function ciclo(t){
   if(!fluxo)return;
   quadro=requestAnimationFrame(ciclo);
   if(t-ultimo<45)return;ultimo=t;
-  if(performance.now()<mudoAte)return;
+  if(som||performance.now()<mudoAte)return; // não mede a própria nota
   analisador.getFloatTimeDomainData(buf);
   const f=medir(buf.subarray(buf.length-12288),ctx.sampleRate);
   if(f){
@@ -168,7 +168,7 @@ async function ligar(){
     const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=24;
     ctx.createMediaStreamSource(s).connect(hp).connect(analisador);telaAcesa();
     s.getAudioTracks()[0].onended=()=>{$('erro').textContent='O microfone foi desconectado.';$('erro').hidden=false;desligar();$('ligar').hidden=$('ligar').disabled=false};
-    $('ligar').hidden=true;$('dica').textContent='Toque uma corda';
+    $('ligar').hidden=true;if(!som)$('dica').textContent='Toque uma corda';
     quadro=requestAnimationFrame(ciclo);
   }catch(e){
     $('erro').textContent=e.name==='NotFoundError'?'Nenhum microfone encontrado.':e.name==='NotAllowedError'?'Microfone bloqueado. Libere o microfone nas permissões e tente de novo.'+(self===top?'':' No celular, abra pelo navegador (Chrome ou Safari), não pelo aplicativo do Claude.'):'Não consegui abrir o microfone. Veja se outro programa está usando.';
@@ -181,21 +181,39 @@ function desligar(){fluxo?.getTracks().forEach(x=>x.stop());fluxo=null;hist=[];c
 async function telaAcesa(){try{await navigator.wakeLock?.request('screen')}catch{}}
 // fora da tela o microfone é solto; ao voltar, religa sozinho
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){if(fluxo){desligar();ligar.voltar=true}}
+  if(document.hidden){parar();if(fluxo){desligar();ligar.voltar=true}}
   else if(ligar.voltar){ligar.voltar=false;ligar()}
 });
+// Nota de referência contínua: ataque brilhante de corda e depois som firme, sem vibrato, para afinar de ouvido
 function tocar(){
+  if(som)return parar();
   if(notaAtual===null)return;
-  const c=audio(),f=freqDe(notaAtual,cfg.a4),t=c.currentTime,g=c.createGain();
+  const c=audio(),f=freqDe(notaAtual,cfg.a4),t=c.currentTime,o=c.createOscillator(),lp=c.createBiquadFilter(),g=c.createGain();
   // harmônicos para a nota grave aparecer também em caixa de som pequena
-  const o=c.createOscillator();o.setPeriodicWave(c.createPeriodicWave(new Float32Array(7),new Float32Array([0,1,.6,.4,.25,.15,.1])));
-  o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.35,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+2.5);
-  o.connect(g).connect(c.destination);o.start(t);o.stop(t+2.5);
-  mudoAte=performance.now()+2700;hist=[]; // não medir a própria nota
+  o.setPeriodicWave(c.createPeriodicWave(new Float32Array(11),new Float32Array([0,1,.7,.5,.3,.22,.15,.1,.07,.05,.03])));
+  o.frequency.value=f;lp.type='lowpass';lp.Q.value=.5;
+  lp.frequency.setValueAtTime(Math.min(f*12,16000),t);lp.frequency.setTargetAtTime(Math.min(f*4+300,12000),t+.02,.25);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.7,t+.01);g.gain.setTargetAtTime(.45,t+.01,.3);
+  o.connect(lp).connect(g).connect(c.destination);o.start(t);
+  som={o,g};hist=[];
+  const n=nomeDe(notaAtual);
+  $('nota').innerHTML=n.nome+'<small>'+n.oitava+'</small>';
+  $('ponteiro').style.transform='rotate(0deg)';$('painel').className='painel';
+  $('dica').textContent='Tocando a nota';$('medida').textContent=num(f,2)+' Hz';
+  $('ouvir').textContent='Parar a nota';
+}
+function parar(){
+  if(!som)return;
+  const{o,g}=som,t=ctx.currentTime;som=null;
+  g.gain.cancelScheduledValues(t);g.gain.setTargetAtTime(0,t,.04);o.stop(t+.4);
+  mudoAte=performance.now()+700;visto=0;hist=[]; // espera o som sumir antes de voltar a medir
+  $('ouvir').textContent='Ouvir a nota';$('painel').className='painel parado';$('medida').textContent='';
+  $('dica').textContent=fluxo?'Toque uma corda':'Ligue o microfone';
 }
 $('ouvir').onclick=tocar;
 $('ligar').onclick=ligar;
-function ref(d){cfg.a4=Math.max(415,Math.min(466,cfg.a4+d));$('a4').textContent=cfg.a4+' Hz';salvar()}
+function ref(d){cfg.a4=Math.max(415,Math.min(466,cfg.a4+d));$('a4').textContent=cfg.a4+' Hz';salvar();
+  if(som){const f=freqDe(notaAtual,cfg.a4);som.o.frequency.setTargetAtTime(f,ctx.currentTime,.02);$('medida').textContent=num(f,2)+' Hz'}}
 $('menos').onclick=()=>ref(-1);$('mais').onclick=()=>ref(1);
 let g='';
 for(let c=-50;c<=50;c+=5){
