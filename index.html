@@ -39,6 +39,7 @@ svg{width:100%;display:block}
 [hidden]{display:none!important}
 @media(prefers-reduced-motion:reduce){#ponteiro{transition:none}}
 #instalar{display:flex;flex-direction:column;gap:8px;text-align:center;color:var(--sub);font-size:14px}
+.aviso{margin:0 auto;max-width:42ch;text-align:center;color:var(--sub);font-size:14px;text-wrap:balance}
 </style>
 </head>
 <body>
@@ -60,6 +61,7 @@ svg{width:100%;display:block}
     <output id="a4"></output>
     <button id="mais" aria-label="Aumentar referência">+</button>
   </div>
+  <p class="aviso">Este afinador é bem sensível: é normal o ponteiro oscilar e dificilmente ficar parado no verde. Chegue o mais perto que der e acerte o detalhe no ouvido.</p>
   <div id="instalar" hidden>
     <button id="btInstalar" hidden>Instalar o app</button>
     <div id="comoInstalar"></div>
